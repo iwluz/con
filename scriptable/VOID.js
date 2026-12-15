@@ -1,13 +1,12 @@
 // VOID — chunky pixel-eye companion for Scriptable
-// Version 0.4 | Medium Home Screen widget (2 × 4 app icons)
-// iOS 17+ supports the interactive widget action used below.
+// Version 0.5 | Medium Home Screen widget (2 × 4 app icons)
+// Interactive button pattern follows Scriptable's widgetAction/setAction API.
 
 const W = 338;
-const EYE_H = 128;
+const EYE_H = 118;
 const CELL = 7;
 const BLACK = new Color("#030303");
 const WHITE = new Color("#FFFFFF");
-const STATE_FILE = "void_state.json";
 
 const LEFT_EYE = [
   "000001111111100000",
@@ -29,29 +28,41 @@ const LEFT_EYE = [
 ];
 const RIGHT_EYE = LEFT_EYE.map(row => row.split("").reverse().join(""));
 
-const fm = FileManager.local();
-const statePath = fm.joinPath(fm.libraryDirectory(), STATE_FILE);
+const files = FileManager.local();
+const storage = files.joinPath(files.libraryDirectory(), "void_state.json");
 
-function loadState() {
+function readState() {
   try {
-    if (!fm.fileExists(statePath)) return { pets: 0, lastPet: 0 };
-    const s = JSON.parse(fm.readString(statePath));
+    if (!files.fileExists(storage)) return { pets: 0, lastPet: 0 };
+    const saved = JSON.parse(files.readString(storage));
     return {
-      pets: Number.isFinite(s.pets) ? Math.max(0, s.pets) : 0,
-      lastPet: Number.isFinite(s.lastPet) ? Math.max(0, s.lastPet) : 0
+      pets: Number.isFinite(saved.pets) ? saved.pets : 0,
+      lastPet: Number.isFinite(saved.lastPet) ? saved.lastPet : 0
     };
-  } catch (e) {
-    console.warn("VOID state reset: " + e);
+  } catch (error) {
+    console.warn("VOID: resetting unreadable state: " + error);
     return { pets: 0, lastPet: 0 };
   }
 }
 
-function saveState(s) {
-  fm.writeString(statePath, JSON.stringify(s));
+function writeState(state) {
+  files.writeString(storage, JSON.stringify(state));
+}
+
+// Handle the tap BEFORE building the widget, just like Scriptable's
+// Daily Water Tracker example. Scriptable reruns this script with widgetAction.
+let action = args.widgetAction?.id;
+let state = readState();
+
+if (action === "pet") {
+  state.pets += 1;
+  state.lastPet = Date.now();
+  writeState(state);
+  return;
 }
 
 function drawEye(ctx, mask, x, y, cell, glowAlpha) {
-  // Restrained phosphor halo, then hard-edged white pixel blocks.
+  // Soft halo blocks first; solid white square pixels on top.
   for (let r = 0; r < mask.length; r++) {
     for (let c = 0; c < mask[r].length; c++) {
       if (mask[r][c] !== "1") continue;
@@ -76,13 +87,12 @@ function drawClosedEye(ctx, x, y, width, cell) {
   const shape = [1, 2, 3, 4, 5, 4, 3, 2, 1];
   const sx = x + (width - shape.length * cell) / 2;
   for (let i = 0; i < shape.length; i++) {
-    const thickness = shape[i] * 2;
     ctx.setFillColor(WHITE);
-    ctx.fillRect(new Rect(sx + i * cell, y + 48 + (5 - shape[i]) * 2, cell, thickness));
+    ctx.fillRect(new Rect(sx + i * cell, y + 49 + (5 - shape[i]) * 2, cell, shape[i] * 2));
   }
 }
 
-function renderFace(now, state) {
+function renderFace(now, petState) {
   const ctx = new DrawContext();
   ctx.size = new Size(W, EYE_H);
   ctx.opaque = true;
@@ -96,17 +106,14 @@ function renderFace(now, state) {
   const pairWidth = eyeWidth * 2 + gap;
   const leftX = Math.round((W - pairWidth) / 2);
   const rightX = leftX + eyeWidth + gap;
-
   const hour = now.getHours();
   const sleeping = hour >= 1 && hour < 6;
-  const recentlyPetted = state.lastPet > 0 && now.getTime() - state.lastPet < 90 * 1000;
-  const glow = recentlyPetted ? 0.16 : 0.075;
+  const pettedRecently = petState.lastPet > 0 && now.getTime() - petState.lastPet < 90 * 1000;
+  const glow = pettedRecently ? 0.18 : 0.075;
 
-  // Small static offset based on time. This is not a continuous animation:
-  // iOS decides when the widget snapshot is refreshed.
-  const bobStep = Math.floor(now.getMinutes() / 10) % 3;
-  const yOffset = [0, -2, 0][bobStep];
-  const topY = Math.round((EYE_H - eyeHeight) / 2) + yOffset;
+  // Tiny position changes only appear when iOS refreshes the widget snapshot.
+  const bob = [0, -2, 0, 2][Math.floor(now.getMinutes() / 5) % 4];
+  const topY = Math.round((EYE_H - eyeHeight) / 2) + bob;
 
   if (sleeping) {
     drawClosedEye(ctx, leftX, topY, eyeWidth, CELL);
@@ -116,7 +123,7 @@ function renderFace(now, state) {
     drawEye(ctx, RIGHT_EYE, rightX, topY, CELL, glow);
   }
 
-  // Very faint CRT scanlines, without extra labels or dashboard elements.
+  // Barely visible CRT scanlines; no labels, meters or extra decoration.
   ctx.setFillColor(new Color("#000000", 0.045));
   for (let y = 2; y < EYE_H; y += 4) {
     ctx.fillRect(new Rect(0, y, W, 1));
@@ -124,72 +131,50 @@ function renderFace(now, state) {
   return ctx.getImage();
 }
 
-async function main() {
-  const files = FileManager.local();
-  let state = loadState();
+function addPetControl(container) {
+  // Same stack-based control pattern as the supplied Scriptable example.
+  const button = container.addStack();
+  button.size = new Size(34, 30);
+  button.cornerRadius = 9;
+  button.backgroundColor = new Color("#FFFFFF", 0.14);
+  button.centerAlignContent();
 
-  // Match Scriptable's documented interactive-widget pattern:
-  // read args.widgetAction?.id, update persistent state, then return.
-  let action = args.widgetAction?.id;
-  if (config.runsInWidget && action === "pet") {
-    state.pets += 1;
-    state.lastPet = Date.now();
-    saveState(state);
-    return;
-  }
+  const symbol = SFSymbol.named("heart.fill");
+  symbol.applySemiboldWeight();
+  const icon = button.addImage(symbol.image);
+  icon.imageSize = new Size(14, 14);
+  icon.tintColor = Color.white();
 
-  // Optional fallback for older iOS versions; the user's iOS 27 supports
-  // native interactive widget actions, so this path is normally unused.
-  if (config.runsInWidget && parseInt(Device.systemVersion(), 10) < 17 &&
-      args.queryParameters?.petVoid === "true") {
-    state.pets += 1;
-    state.lastPet = Date.now();
-    saveState(state);
-    return;
-  }
-
-  const widget = new ListWidget();
-  widget.backgroundColor = BLACK;
-  widget.setPadding(0, 0, 0, 0);
-  widget.spacing = 0;
-
-  const face = widget.addStack();
-  face.size = new Size(W, EYE_H);
-  face.addImage(renderFace(new Date(), state)).imageSize = new Size(W, EYE_H);
-
-  widget.addSpacer(1);
-
-  // One discreet, real control only — no HUD, meters, labels or button row.
-  const controlRow = widget.addStack();
-  controlRow.size = new Size(W, 22);
-  controlRow.centerAlignContent();
-  controlRow.addSpacer();
-
-  const petButton = controlRow.addStack();
-  petButton.size = new Size(26, 22);
-  petButton.centerAlignContent();
-  petButton.backgroundColor = new Color("#FFFFFF", 0.055);
-  petButton.cornerRadius = 8;
-  const heart = petButton.addText("♡");
-  heart.font = Font.systemFont(15);
-  heart.textColor = new Color("#FFFFFF", 0.82);
-  heart.centerAlignText();
-  petButton.setAction("Погладить VOID", { id: "pet" });
-
-  controlRow.addSpacer();
-
-  if (parseInt(Device.systemVersion(), 10) < 17) {
-    widget.url = URLScheme.forRunningScript() + "?petVoid=true";
-  }
-
-  widget.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
-
-  if (config.runsInWidget) {
-    Script.setWidget(widget);
-  } else {
-    await widget.presentMedium();
-  }
-  Script.complete();
+  button.setAction("Погладить VOID", { id: "pet" });
 }
 
-await main();
+const now = new Date();
+const widget = new ListWidget();
+widget.backgroundColor = BLACK;
+widget.setPadding(0, 0, 0, 0);
+widget.spacing = 0;
+
+const eyes = widget.addStack();
+eyes.size = new Size(W, EYE_H);
+const faceImage = eyes.addImage(renderFace(now, state));
+faceImage.imageSize = new Size(W, EYE_H);
+faceImage.resizable = true;
+faceImage.applyFittingContentMode();
+
+widget.addSpacer(3);
+
+const controls = widget.addStack();
+controls.size = new Size(W, 30);
+controls.centerAlignContent();
+controls.addSpacer();
+addPetControl(controls);
+controls.addSpacer();
+
+widget.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
+
+if (config.runsInWidget) {
+  Script.setWidget(widget);
+} else {
+  await widget.presentMedium();
+}
+Script.complete();
